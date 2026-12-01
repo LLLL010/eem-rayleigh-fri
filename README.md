@@ -4,7 +4,7 @@
 
 ## 工具能做什么
 
-1. **读取 EEM**：识别标准行列式 XLSX/CSV、岛津 RF 系列 CSV、日立 F-4600 TXT 和 PicoQuant F300 CSV/TXT/DAT；按实际波长读取不同点数和不等间隔的 Em、Ex 轴。
+1. **读取 EEM**：识别标准行列式 XLSX/CSV、岛津 RF 系列 CSV、日立 F-4600/F-7000 TXT、HORIBA Aqualog/FluoroMax-4 DAT、Agilent Cary Eclipse CSV 和 PicoQuant F300 CSV/TXT/DAT；支持矩阵空白/`NaN` 缺失值自动插值，并按实际波长读取不同点数和不等间隔的 Em、Ex 轴。
 2. **处理瑞利散射**：定位一阶和二阶瑞利散射窗口，用窗口外的数据沿 Em、Ex 两个方向线性插值，生成新的 EEM 矩阵。
 3. **计算五区积分**：在插值后的矩阵上计算各区原始积分 `Phi`、面积归一化积分 `PhiN` 和占比 `P`，集中写入一个 XLSX。
 4. **提取常用荧光指标**：计算 BIX、FI、HIX，以及 A、B、C、M、T 特征峰强度；A、C、M 峰同时记录峰值所在 Em。
@@ -15,7 +15,7 @@
 
 ## 三步运行（Windows 64 位）
 
-1. 打开 [Windows 工具包 v1.6.0](dist/eem-rayleigh-fri-win64-v1.6.0.zip)，在文件页面点击 **Download raw file**，下载并解压。
+1. 打开 [Windows 工具包 v1.7.0](dist/eem-rayleigh-fri-win64-v1.7.0.zip)，在文件页面点击 **Download raw file**，下载并解压。
 2. 将 `eem_tool.exe` 和 `启动处理.bat` 一起复制到存放 EEM 数据的文件夹。该文件夹可同时放多个 `.xlsx`、`.csv`、`.txt` 和 `.dat`。
 3. 双击 `启动处理.bat`。处理完毕后打开自动生成的 `EEM_处理结果` 文件夹。
 

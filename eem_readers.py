@@ -32,24 +32,44 @@ def _number(value: str) -> float | None:
     return number if math.isfinite(number) else None
 
 
+_MISSING_TOKENS = {"", "nan", "na", "n/a", "null", "none", "-", "--"}
+
+
+def _intensity(value: str) -> float | None:
+    text = value.strip()
+    if text.casefold() in _MISSING_TOKENS:
+        return math.nan
+    return _number(text)
+
+
 def _rows(lines: list[str], delimiter: str) -> list[list[str]]:
     return [[cell.strip() for cell in row] for row in csv.reader(lines, delimiter=delimiter)
             if any(cell.strip() for cell in row)]
 
 
-def _header_at(rows: list[list[str]]) -> int:
+def _header_at(rows: list[list[str]]) -> tuple[int, int]:
     for i in range(len(rows) - 1):
         row = rows[i]
         if len(row) < 3 or _number(row[0]) is not None:
             continue
         axis = [_number(cell) for cell in row[1:] if cell != ""]
-        following = rows[i + 1]
-        if len(axis) >= 2 and all(v is not None for v in axis) and following and _number(following[0]) is not None:
-            return i
+        if len(axis) < 2 or not all(v is not None for v in axis):
+            continue
+        # Allow up to 5 non-numeric unit/normalization lines (e.g. Aqualog "nm", "Normalized by ...").
+        for data_start in range(i + 1, min(len(rows), i + 7)):
+            following = rows[data_start]
+            if following and _number(following[0]) is not None:
+                return i, data_start
+            if following and any(c != "" for c in following[1:]) and all(
+                    _number(c) is not None for c in following[1:] if c != ""):
+                break
     raise ValueError("找不到波长表头；预期首格为空、其后为波长，下一行为强度数据")
 
 
-def _matrix(rows: list[list[str]], header: int) -> tuple[list[float], list[float], list[list[float]]]:
+def _matrix(rows: list[list[str]], header: int, data_start: int | None = None
+            ) -> tuple[list[float], list[float], list[list[float]]]:
+    if data_start is None:
+        data_start = header + 1
     axis_cells = rows[header][1:]
     while axis_cells and axis_cells[-1] == "":
         axis_cells.pop()
@@ -58,14 +78,14 @@ def _matrix(rows: list[list[str]], header: int) -> tuple[list[float], list[float
         raise ValueError("第一行波长轴包含空值或非数字")
     first_axis = [float(v) for v in first_axis]
     second_axis, matrix = [], []
-    for row in rows[header + 1:]:
+    for row in rows[data_start:]:
         if not row or _number(row[0]) is None:
             break  # instrument footer begins
         if len(row) < len(first_axis) + 1:
             raise ValueError("数据行少于波长表头所需的列数；请检查导出文件是否截断")
-        values = [_number(cell) for cell in row[1:len(first_axis) + 1]]
+        values = [_intensity(cell) for cell in row[1:len(first_axis) + 1]]
         if any(v is None for v in values):
-            raise ValueError("强度矩阵含空值或非数字；请先修正原始导出")
+            raise ValueError("强度矩阵含无法识别的非数字文本；请先修正原始导出")
         if any(cell != "" for cell in row[len(first_axis) + 1:]):
             raise ValueError("数据行比波长表头多出非空强度列")
         second_axis.append(float(_number(row[0])))
@@ -138,13 +158,85 @@ def _orient(first: list[float], second: list[float], matrix: list[list[float]]
     return ex, em, x
 
 
+def _try_cary_eclipse(rows: list[list[str]]) -> tuple[list[float], list[float], list[list[float]]] | None:
+    """Parse Agilent/Varian Cary Eclipse paired-column or Z-axis CSV exports."""
+    # Format 1: paired (Wavelength, Intensity) columns with EX_<wl> in row 0.
+    for i in range(min(5, len(rows) - 2)):
+        row = rows[i]
+        ex_cols = []
+        for idx, cell in enumerate(row):
+            m = re.search(r"(?:^|_)EX[_ ]*(\d+(?:\.\d+)?)\s*$", cell, re.IGNORECASE)
+            if m:
+                ex_cols.append((idx, float(m.group(1))))
+        if len(ex_cols) >= 2 and i + 2 < len(rows):
+            sub = rows[i + 1]
+            if any("wavelength" in c.casefold() for c in sub) and _number(rows[i + 2][ex_cols[0][0]]) is not None:
+                ex = [wl for _, wl in ex_cols]
+                em, matrix = [], []
+                for data_row in rows[i + 2:]:
+                    if not data_row:
+                        continue
+                    wl0 = _number(data_row[ex_cols[0][0]])
+                    if wl0 is None:
+                        break
+                    vals = []
+                    valid_row = True
+                    for col_idx, _ in ex_cols:
+                        if col_idx + 1 >= len(data_row):
+                            valid_row = False
+                            break
+                        v = _intensity(data_row[col_idx + 1])
+                        if v is None:
+                            valid_row = False
+                            break
+                        vals.append(float(v))
+                    if not valid_row:
+                        break
+                    em.append(float(wl0))
+                    matrix.append(vals)
+                if len(em) >= 2:
+                    return ex, em, matrix
+
+    # Format 2: Z-axis table (e.g. custom_cary.csv) with sample_Ex labels above 1, 2, 3... index row.
+    for i in range(min(5, len(rows) - 3)):
+        row = rows[i]
+        if len(row) >= 3 and row[0] == "":
+            ex_vals = []
+            for cell in row[1:]:
+                if cell == "":
+                    continue
+                m = re.search(r"_(\d+(?:\.\d+)?)\s*$", cell)
+                if not m:
+                    ex_vals = []
+                    break
+                ex_vals.append(float(m.group(1)))
+            if len(ex_vals) >= 2 and rows[i + 1][0] == "" and _number(rows[i + 2][0]) is not None:
+                em, matrix = [], []
+                for data_row in rows[i + 2:]:
+                    if not data_row or _number(data_row[0]) is None:
+                        break
+                    if len(data_row) < len(ex_vals) + 1:
+                        break
+                    vals = [_intensity(c) for c in data_row[1:len(ex_vals) + 1]]
+                    if any(v is None for v in vals):
+                        break
+                    em.append(float(_number(data_row[0])))
+                    matrix.append([float(v) for v in vals])
+                if len(em) >= 2:
+                    return ex_vals, em, matrix
+    return None
+
+
 def _read_delimited(lines: list[str]) -> tuple[list[float], list[float], list[list[float]]]:
     errors = []
-    for delimiter in (",", "\t"):
+    for delimiter in (",", "\t", ";"):
         rows = _rows(lines, delimiter)
+        cary = _try_cary_eclipse(rows)
+        if cary is not None:
+            return cary
         try:
-            header = _header_at(rows)
-            return _orient(*_matrix(rows, header))
+            header, data_start = _header_at(rows)
+            return _orient(*_matrix(rows, header, data_start))
         except ValueError as exc:
             errors.append(str(exc))
         try:
@@ -195,8 +287,8 @@ def read_hitachi_txt(path: Path, lines: list[str] | None = None
     if marker is None:
         raise ValueError("找不到 Data Points 数据段；请使用仪器导出的文本 TXT")
     rows = _rows(lines[marker + 1:], "\t")
-    header = _header_at(rows)
+    header, data_start = _header_at(rows)
     # This export already has Em rows and Ex columns, so no transpose is needed.
-    ex, em, x = _matrix(rows, header)
+    ex, em, x = _matrix(rows, header, data_start)
     _check_hitachi_metadata(lines[:marker], ex, em)
     return ex, em, x

@@ -46,9 +46,32 @@ def read_xlsx_eem(path: Path) -> tuple[list[float], list[float], list[list[float
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise ValueError(f"{position} 应为有限数值；公式请先保存计算结果")
         return float(value)
+    def cell_intensity(value, position):
+        if value is None:
+            return math.nan
+        if isinstance(value, str):
+            text = value.strip().casefold()
+            if text in ("", "nan", "na", "n/a", "null", "none", "-", "--"):
+                return math.nan
+            try:
+                num = float(text)
+                if math.isnan(num):
+                    return math.nan
+                if math.isfinite(num):
+                    return num
+            except ValueError:
+                pass
+            raise ValueError(f"{position} 应为有限数值或空白/NaN；公式请先保存计算结果")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{position} 应为有限数值；公式请先保存计算结果")
+        if math.isnan(value):
+            return math.nan
+        if not math.isfinite(value):
+            raise ValueError(f"{position} 含无穷大数值")
+        return float(value)
     ex = [numeric(v, f"第一行第 {j+2} 列") for j, v in enumerate(rows[0][1:])]
     em = [numeric(row[0], f"第一列第 {i+2} 行") for i, row in enumerate(rows[1:])]
-    x = [[numeric(v, f"第 {i+2} 行第 {j+2} 列") for j, v in enumerate(row[1:])]
+    x = [[cell_intensity(v, f"第 {i+2} 行第 {j+2} 列") for j, v in enumerate(row[1:])]
          for i, row in enumerate(rows[1:])]
     return ex, em, x
 
@@ -64,7 +87,7 @@ def read_eem(path: Path) -> tuple[list[float], list[float], list[list[float]]]:
     if len(ex) < 2 or len(em) < 2 or len(x) != len(em) or any(len(row) != len(ex) for row in x):
         raise ValueError("强度矩阵须为至少 2×2，行数对应 Em、列数对应 Ex")
     if any(not math.isfinite(v) for v in ex + em) or any(
-            not math.isfinite(v) for row in x for v in row):
+            math.isinf(v) for row in x for v in row):
         raise ValueError("波长或强度矩阵含非有限数值")
     if all(ex[i] > ex[i+1] for i in range(len(ex)-1)):
         ex.reverse()
@@ -108,18 +131,23 @@ def estimate_first_width(x: list[list[float]], ex_axis: list[float], em_axis: li
                          base_width: float = DEFAULT_FIRST_WIDTH,
                          max_width: float = MAX_AUTO_FIRST_WIDTH) -> float:
     """Widen the first-order Rayleigh mask when broadened scatter shoulders are present."""
-    global_max = max(v for row in x for v in row)
+    finite_vals = [v for row in x for v in row if math.isfinite(v)]
+    if not finite_vals:
+        return base_width
+    global_max = max(finite_vals)
     if global_max <= 0:
         return base_width
     detected_outer = base_width
     for j, ex in enumerate(ex_axis):
-        ridge = [x[i][j] for i, em in enumerate(em_axis) if abs(em - ex) <= base_width]
+        ridge = [x[i][j] for i, em in enumerate(em_axis)
+                 if abs(em - ex) <= base_width and math.isfinite(x[i][j])]
         if not ridge:
             continue
         ridge_max = max(ridge)
         if ridge_max < 0.05 * global_max:
             continue
-        beyond = [x[i][j] for i, em in enumerate(em_axis) if max_width < em - ex <= max_width + 10.0]
+        beyond = [x[i][j] for i, em in enumerate(em_axis)
+                  if max_width < em - ex <= max_width + 10.0 and math.isfinite(x[i][j])]
         if not beyond:
             continue
         valley = min(beyond)
@@ -127,10 +155,13 @@ def estimate_first_width(x: list[list[float]], ex_axis: list[float], em_axis: li
             delta = abs(em - ex)
             if base_width < delta <= max_width:
                 val = x[i][j]
+                if not math.isfinite(val):
+                    continue
                 if val >= 0.25 * ridge_max and val > 1.5 * max(valley, 0.0):
                     # Ensure the shoulder point is part of a decaying ridge rather than a rising peak.
                     outer = [x[k][j] for k, em_k in enumerate(em_axis)
-                             if delta < abs(em_k - ex) <= max_width + 6.0 and (em_k - ex) * (em - ex) > 0]
+                             if delta < abs(em_k - ex) <= max_width + 6.0
+                             and (em_k - ex) * (em - ex) > 0 and math.isfinite(x[k][j])]
                     if outer and val > 1.35 * min(outer):
                         detected_outer = max(detected_outer, delta)
     if detected_outer <= base_width:
@@ -141,11 +172,15 @@ def estimate_first_width(x: list[list[float]], ex_axis: list[float], em_axis: li
 
 def detect_flat_top_saturation(x: list[list[float]]) -> tuple[set[tuple[int, int]], float]:
     """Detect detector ceiling flat-top saturation (e.g. ~2.62e6) beyond exact 9999.9."""
-    global_max = max(v for row in x for v in row)
+    finite_vals = [v for row in x for v in row if math.isfinite(v)]
+    if not finite_vals:
+        return set(), 0.0
+    global_max = max(finite_vals)
     if global_max <= 100.0:
         return set(), global_max
     threshold = SATURATION_PLATEAU_RATIO * global_max
-    candidates = {(i, j) for i, row in enumerate(x) for j, v in enumerate(row) if v >= threshold}
+    candidates = {(i, j) for i, row in enumerate(x) for j, v in enumerate(row)
+                  if math.isfinite(v) and v >= threshold}
     if len(candidates) < 5:
         return set(), global_max
     dense_interior = sum(
@@ -155,6 +190,12 @@ def detect_flat_top_saturation(x: list[list[float]]) -> tuple[set[tuple[int, int
     if dense_interior < 2 and len(candidates) < 10:
         return set(), global_max
     return candidates, global_max
+
+
+def _safe_line_fill(axis: list[float], values: list[float], keep: list[bool]) -> list[float] | None:
+    if sum(1 for ok in keep if ok) < 2:
+        return None
+    return line_fill(axis, values, keep)
 
 
 def interpolate(x: list[list[float]], ex_axis=EX, em_axis=EM,
@@ -171,7 +212,10 @@ def interpolate(x: list[list[float]], ex_axis=EX, em_axis=EM,
         used_first_width = float(first_width)
     first = [[abs(em - ex) <= used_first_width for ex in ex_axis] for em in em_axis]
     second = [[abs(em - (2 * ex + 4)) <= second_width for ex in ex_axis] for em in em_axis]
-    mask = [[first[i][j] or second[i][j] for j in range(len(ex_axis))] for i in range(len(em_axis))]
+    missing = [[not math.isfinite(v) for v in row] for row in x]
+    missing_count = sum(map(sum, missing))
+    mask = [[first[i][j] or second[i][j] or missing[i][j]
+             for j in range(len(ex_axis))] for i in range(len(em_axis))]
     exact_saturated = sum(value == 9999.9 for row in x for value in row)
     if any(x[i][j] == 9999.9 and not mask[i][j]
            for i in range(len(em_axis)) for j in range(len(ex_axis))):
@@ -184,11 +228,30 @@ def interpolate(x: list[list[float]], ex_axis=EX, em_axis=EM,
         diagnostics["second_width"] = second_width
         diagnostics["plateau_outside"] = plateau_outside
         diagnostics["global_max"] = global_max
-    vertical = [line_fill(em_axis, [x[i][j] for i in range(len(em_axis))],
-                          [not mask[i][j] for i in range(len(em_axis))]) for j in range(len(ex_axis))]
-    horizontal = [line_fill(ex_axis, x[i], [not m for m in mask[i]]) for i in range(len(em_axis))]
-    filled = [[max(0.0, (vertical[j][i] + horizontal[i][j]) / 2) if mask[i][j] else x[i][j]
-               for j in range(len(ex_axis))] for i in range(len(em_axis))]
+        diagnostics["missing_count"] = missing_count
+    vertical = [_safe_line_fill(em_axis, [x[i][j] for i in range(len(em_axis))],
+                                [not mask[i][j] for i in range(len(em_axis))]) for j in range(len(ex_axis))]
+    horizontal = [_safe_line_fill(ex_axis, x[i], [not m for m in mask[i]]) for i in range(len(em_axis))]
+    if all(v is None for v in vertical) and all(h is None for h in horizontal):
+        raise ValueError("散射窗口外不足两个有效点，无法插值")
+    filled = []
+    for i in range(len(em_axis)):
+        row = []
+        for j in range(len(ex_axis)):
+            if not mask[i][j]:
+                row.append(x[i][j])
+            else:
+                v_col, h_row = vertical[j], horizontal[i]
+                if v_col is not None and h_row is not None:
+                    val = (v_col[i] + h_row[j]) / 2
+                elif v_col is not None:
+                    val = v_col[i]
+                elif h_row is not None:
+                    val = h_row[j]
+                else:
+                    val = 0.0
+                row.append(max(0.0, val))
+        filled.append(row)
     counts = [sum(map(sum, first)),
               sum(second[i][j] and not first[i][j] for i in range(len(em_axis)) for j in range(len(ex_axis))),
               sum(map(sum, mask)), saturated]
@@ -388,6 +451,8 @@ def main(input_dir: Path, first_width: float | None = None,
             notes = []
             if first_width is None and diag.get("first_width", DEFAULT_FIRST_WIDTH) > DEFAULT_FIRST_WIDTH:
                 notes.append(f"一阶散射窗口自动展宽至 ±{diag['first_width']:g} nm")
+            if diag.get("missing_count", 0) > 0:
+                notes.append(f"矩阵含 {diag['missing_count']} 个缺失值已插值填补")
             if diag.get("plateau_outside", 0) > 0:
                 notes.append(
                     f"散射窗口外检测到 {diag['plateau_outside']} 个平顶过曝点"
