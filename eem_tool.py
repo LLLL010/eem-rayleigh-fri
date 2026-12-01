@@ -1,6 +1,7 @@
 """Batch Rayleigh interpolation and five-region EEM integration."""
 from __future__ import annotations
 
+import argparse
 import bisect
 import math
 import sys
@@ -15,6 +16,10 @@ EX = list(range(200, 501, 10))
 EM = list(range(250, 601, 2))
 AREAS = [4000, 2500, 11000, 8450, 47800]
 MF = [sum(AREAS) / area for area in AREAS]
+DEFAULT_FIRST_WIDTH = 12.0
+DEFAULT_SECOND_WIDTH = 20.0
+MAX_AUTO_FIRST_WIDTH = 25.0
+SATURATION_PLATEAU_RATIO = 0.985
 REGIONS = [
     ([j for j, ex in enumerate(EX) if ex <= 250], [i for i, em in enumerate(EM) if em <= 330]),
     ([j for j, ex in enumerate(EX) if ex <= 250], [i for i, em in enumerate(EM) if 330 <= em <= 380]),
@@ -99,16 +104,86 @@ def line_fill(axis: list[float], values: list[float], keep: list[bool]) -> list[
     return result
 
 
-def interpolate(x: list[list[float]], ex_axis=EX, em_axis=EM):
+def estimate_first_width(x: list[list[float]], ex_axis: list[float], em_axis: list[float],
+                         base_width: float = DEFAULT_FIRST_WIDTH,
+                         max_width: float = MAX_AUTO_FIRST_WIDTH) -> float:
+    """Widen the first-order Rayleigh mask when broadened scatter shoulders are present."""
+    global_max = max(v for row in x for v in row)
+    if global_max <= 0:
+        return base_width
+    detected_outer = base_width
+    for j, ex in enumerate(ex_axis):
+        ridge = [x[i][j] for i, em in enumerate(em_axis) if abs(em - ex) <= base_width]
+        if not ridge:
+            continue
+        ridge_max = max(ridge)
+        if ridge_max < 0.05 * global_max:
+            continue
+        beyond = [x[i][j] for i, em in enumerate(em_axis) if max_width < em - ex <= max_width + 10.0]
+        if not beyond:
+            continue
+        valley = min(beyond)
+        for i, em in enumerate(em_axis):
+            delta = abs(em - ex)
+            if base_width < delta <= max_width:
+                val = x[i][j]
+                if val >= 0.25 * ridge_max and val > 1.5 * max(valley, 0.0):
+                    # Ensure the shoulder point is part of a decaying ridge rather than a rising peak.
+                    outer = [x[k][j] for k, em_k in enumerate(em_axis)
+                             if delta < abs(em_k - ex) <= max_width + 6.0 and (em_k - ex) * (em - ex) > 0]
+                    if outer and val > 1.35 * min(outer):
+                        detected_outer = max(detected_outer, delta)
+    if detected_outer <= base_width:
+        return base_width
+    # Add a small margin so the next grid step outside the shoulder becomes the clean anchor.
+    return min(max_width, math.ceil(detected_outer + 3.0))
+
+
+def detect_flat_top_saturation(x: list[list[float]]) -> tuple[set[tuple[int, int]], float]:
+    """Detect detector ceiling flat-top saturation (e.g. ~2.62e6) beyond exact 9999.9."""
+    global_max = max(v for row in x for v in row)
+    if global_max <= 100.0:
+        return set(), global_max
+    threshold = SATURATION_PLATEAU_RATIO * global_max
+    candidates = {(i, j) for i, row in enumerate(x) for j, v in enumerate(row) if v >= threshold}
+    if len(candidates) < 5:
+        return set(), global_max
+    dense_interior = sum(
+        1 for i, j in candidates
+        if sum((ni, nj) in candidates for ni, nj in ((i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1))) >= 3
+    )
+    if dense_interior < 2 and len(candidates) < 10:
+        return set(), global_max
+    return candidates, global_max
+
+
+def interpolate(x: list[list[float]], ex_axis=EX, em_axis=EM,
+                first_width: float | None = None,
+                second_width: float = DEFAULT_SECOND_WIDTH,
+                auto_first_width: bool = True,
+                diagnostics: dict | None = None):
     if len(x) != len(em_axis) or any(len(row) != len(ex_axis) for row in x):
         raise ValueError("强度矩阵与 Ex、Em 波长轴的长度不一致")
-    first = [[abs(em - ex) <= 12 for ex in ex_axis] for em in em_axis]
-    second = [[abs(em - (2 * ex + 4)) <= 20 for ex in ex_axis] for em in em_axis]
+    if first_width is None:
+        used_first_width = (estimate_first_width(x, ex_axis, em_axis)
+                            if auto_first_width else DEFAULT_FIRST_WIDTH)
+    else:
+        used_first_width = float(first_width)
+    first = [[abs(em - ex) <= used_first_width for ex in ex_axis] for em in em_axis]
+    second = [[abs(em - (2 * ex + 4)) <= second_width for ex in ex_axis] for em in em_axis]
     mask = [[first[i][j] or second[i][j] for j in range(len(ex_axis))] for i in range(len(em_axis))]
-    saturated = sum(value == 9999.9 for row in x for value in row)
+    exact_saturated = sum(value == 9999.9 for row in x for value in row)
     if any(x[i][j] == 9999.9 and not mask[i][j]
            for i in range(len(em_axis)) for j in range(len(ex_axis))):
         raise ValueError("散射窗口外发现 9999.9 饱和值，未自动填补")
+    plateau_coords, global_max = detect_flat_top_saturation(x)
+    plateau_outside = sum(1 for i, j in plateau_coords if not mask[i][j])
+    saturated = max(exact_saturated, len(plateau_coords))
+    if diagnostics is not None:
+        diagnostics["first_width"] = used_first_width
+        diagnostics["second_width"] = second_width
+        diagnostics["plateau_outside"] = plateau_outside
+        diagnostics["global_max"] = global_max
     vertical = [line_fill(em_axis, [x[i][j] for i in range(len(em_axis))],
                           [not mask[i][j] for i in range(len(em_axis))]) for j in range(len(ex_axis))]
     horizontal = [line_fill(ex_axis, x[i], [not m for m in mask[i]]) for i in range(len(em_axis))]
@@ -256,7 +331,7 @@ def save_summary(path: Path, results, log, area_rows=None, metric_rows=None):
     sheet.append(["项目", "规则"])
     for row in [
         ("输入", "标准 XLSX/CSV：首行 Ex、首列 Em；岛津 CSV；PicoQuant CSV/TXT/DAT；日立 F-4600 Data Points TXT；按文件内容识别文本格式"),
-        ("插值", "一阶 |Em−Ex|≤12 nm；二阶 |Em−(2Ex+4)|≤20 nm；沿 Ex 与 Em 双向线性插值取平均，插值负数截 0"),
+        ("插值", "一阶默认 |Em−Ex|≤12 nm（检测到展宽肩峰时自动放宽至 ≤25 nm，或由参数指定）；二阶 |Em−(2Ex+4)|≤20 nm；沿 Ex 与 Em 双向线性插值取平均，插值负数截 0"),
         ("积分", "负数及 Em≤Ex 记 0；原仪器网格沿用二维梯形法，其他网格以三角网格线性插值并按边界裁剪积分"),
         ("面积归一化", "PhiN_i=Phi_i×(本文件各区域总面积/本文件区域面积_i)；P_i=PhiN_i/sum(PhiN_i)"),
         ("分区边界", "I: Ex≤250/Em≤330；II: Ex≤250/330–380；III: Ex≤250/Em≥380；IV: Ex≥250/Em≤380；V: Ex≥250/Em≥380"),
@@ -280,7 +355,9 @@ def save_summary(path: Path, results, log, area_rows=None, metric_rows=None):
     book.save(path)
 
 
-def main(input_dir: Path) -> int:
+def main(input_dir: Path, first_width: float | None = None,
+         second_width: float = DEFAULT_SECOND_WIDTH,
+         auto_first_width: bool = True) -> int:
     if not input_dir.is_dir():
         print(f"输入文件夹不存在：{input_dir}")
         return 2
@@ -299,14 +376,32 @@ def main(input_dir: Path) -> int:
         print(f"处理：{path.name}", flush=True)
         try:
             ex_axis, em_axis, x = read_eem(path)
-            corrected, counts = interpolate(x, ex_axis, em_axis)
+            diag: dict = {}
+            corrected, counts = interpolate(
+                x, ex_axis, em_axis,
+                first_width=first_width,
+                second_width=second_width,
+                auto_first_width=auto_first_width,
+                diagnostics=diag,
+            )
             metrics = calculate_metrics(corrected, ex_axis, em_axis)
+            notes = []
+            if first_width is None and diag.get("first_width", DEFAULT_FIRST_WIDTH) > DEFAULT_FIRST_WIDTH:
+                notes.append(f"一阶散射窗口自动展宽至 ±{diag['first_width']:g} nm")
+            if diag.get("plateau_outside", 0) > 0:
+                notes.append(
+                    f"散射窗口外检测到 {diag['plateau_outside']} 个平顶过曝点"
+                    f"（峰值约 {diag['global_max']:,.0f}），特征峰/积分可能偏低，建议稀释重测"
+                )
+                print(f"  警告：{notes[-1]}", flush=True)
             if has_full_fri_range(ex_axis, em_axis):
                 values, areas = calculate_fri(corrected, ex_axis, em_axis)
-                status, note = "成功", ""
+                status = "成功"
             else:
                 values, areas = [None] * 16, None
-                status, note = "部分完成", "扫描波长范围未覆盖全部五区；已输出矩阵和可计算的荧光指标，FRI 留空"
+                status = "部分完成"
+                notes.append("扫描波长范围未覆盖全部五区；已输出矩阵和可计算的荧光指标，FRI 留空")
+            note = "；".join(notes)
             output_name = path.name if path.suffix.lower() == ".xlsx" else path.name + ".xlsx"
             save_matrix(matrix_dir / output_name, corrected, ex_axis, em_axis)
             results.append([path.name] + values)
@@ -324,10 +419,28 @@ def main(input_dir: Path) -> int:
     return 1 if failures else 0
 
 
+def _parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="三维荧光 EEM 瑞利散射插值与五区积分")
+    parser.add_argument("folder", nargs="?", default=None, help="输入数据文件夹路径（默认当前目录）")
+    parser.add_argument("--first-width", type=float, default=None,
+                        help="手动指定一阶瑞利散射半宽 (nm)；不指定时默认 12 nm 并支持自动展宽")
+    parser.add_argument("--second-width", type=float, default=DEFAULT_SECOND_WIDTH,
+                        help=f"二阶瑞利散射半宽 (nm)，默认 {DEFAULT_SECOND_WIDTH:g}")
+    parser.add_argument("--no-auto-first-width", action="store_true",
+                        help="关闭一阶瑞利散射窗口自动展宽")
+    return parser.parse_args(argv)
+
+
 if __name__ == "__main__":
     try:
-        folder = Path(sys.argv[1] if len(sys.argv) > 1 else Path.cwd()).resolve()
-        sys.exit(main(folder))
+        args = _parse_args(sys.argv[1:])
+        folder = Path(args.folder if args.folder is not None else Path.cwd()).resolve()
+        sys.exit(main(
+            folder,
+            first_width=args.first_width,
+            second_width=args.second_width,
+            auto_first_width=not args.no_auto_first_width,
+        ))
     except Exception as exc:
         print(f"程序错误：{exc}")
         sys.exit(2)
