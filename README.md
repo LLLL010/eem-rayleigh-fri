@@ -15,7 +15,7 @@
 
 ## 三步运行（Windows 64 位）
 
-1. 打开 [Windows 工具包 v1.5.0](dist/eem-rayleigh-fri-win64-v1.5.0.zip)，在文件页面点击 **Download raw file**，下载并解压。
+1. 打开 [Windows 工具包 v1.6.0](dist/eem-rayleigh-fri-win64-v1.6.0.zip)，在文件页面点击 **Download raw file**，下载并解压。
 2. 将 `eem_tool.exe` 和 `启动处理.bat` 一起复制到存放 EEM 数据的文件夹。该文件夹可同时放多个 `.xlsx`、`.csv`、`.txt` 和 `.dat`。
 3. 双击 `启动处理.bat`。处理完毕后打开自动生成的 `EEM_处理结果` 文件夹。
 
