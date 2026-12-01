@@ -4,11 +4,13 @@ from __future__ import annotations
 import argparse
 import bisect
 import math
+import os
+import statistics
 import sys
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
-from eem_readers import read_text_eem
+from eem_readers import read_text_eem, read_text_eem_batch
 from eem_metrics import METRIC_HEADERS, calculate_metrics
 
 
@@ -18,7 +20,9 @@ AREAS = [4000, 2500, 11000, 8450, 47800]
 MF = [sum(AREAS) / area for area in AREAS]
 DEFAULT_FIRST_WIDTH = 12.0
 DEFAULT_SECOND_WIDTH = 20.0
+DEFAULT_SECOND_OFFSET = 4.0
 MAX_AUTO_FIRST_WIDTH = 25.0
+MAX_AUTO_SECOND_WIDTH = 35.0
 SATURATION_PLATEAU_RATIO = 0.985
 REGIONS = [
     ([j for j, ex in enumerate(EX) if ex <= 250], [i for i, em in enumerate(EM) if em <= 330]),
@@ -76,19 +80,14 @@ def read_xlsx_eem(path: Path) -> tuple[list[float], list[float], list[list[float
     return ex, em, x
 
 
-def read_eem(path: Path) -> tuple[list[float], list[float], list[list[float]]]:
-    """Read a standard workbook or a supported delimited text export."""
-    if path.suffix.lower() == ".xlsx":
-        ex, em, x = read_xlsx_eem(path)
-    elif path.suffix.lower() in (".csv", ".txt", ".dat"):
-        ex, em, x = read_text_eem(path)
-    else:
-        raise ValueError("支持的输入后缀为 .xlsx、.csv、.txt、.dat")
+def _normalize_eem(ex: list[float], em: list[float], x: list[list[float]]
+                   ) -> tuple[list[float], list[float], list[list[float]]]:
     if len(ex) < 2 or len(em) < 2 or len(x) != len(em) or any(len(row) != len(ex) for row in x):
         raise ValueError("强度矩阵须为至少 2×2，行数对应 Em、列数对应 Ex")
     if any(not math.isfinite(v) for v in ex + em) or any(
             math.isinf(v) for row in x for v in row):
         raise ValueError("波长或强度矩阵含非有限数值")
+    ex, em, x = list(ex), list(em), [list(row) for row in x]
     if all(ex[i] > ex[i+1] for i in range(len(ex)-1)):
         ex.reverse()
         x = [row[::-1] for row in x]
@@ -99,6 +98,27 @@ def read_eem(path: Path) -> tuple[list[float], list[float], list[list[float]]]:
             em[i] < em[i+1] for i in range(len(em)-1)):
         raise ValueError("Ex、Em 轴必须分别严格单调，不能有重复或乱序波长")
     return ex, em, x
+
+
+def read_eem(path: Path) -> tuple[list[float], list[float], list[list[float]]]:
+    """Read a standard workbook or a supported delimited text export."""
+    if path.suffix.lower() == ".xlsx":
+        ex, em, x = read_xlsx_eem(path)
+    elif path.suffix.lower() in (".csv", ".txt", ".dat"):
+        ex, em, x = read_text_eem(path)
+    else:
+        raise ValueError("支持的输入后缀为 .xlsx、.csv、.txt、.dat")
+    return _normalize_eem(ex, em, x)
+
+
+def read_eem_batch(path: Path) -> list[tuple[str | None, list[float], list[float], list[list[float]]]]:
+    """Read one or more EEM samples from a workbook or text export."""
+    if path.suffix.lower() == ".xlsx":
+        ex, em, x = read_xlsx_eem(path)
+        return [(None, *_normalize_eem(ex, em, x))]
+    if path.suffix.lower() in (".csv", ".txt", ".dat"):
+        return [(name, *_normalize_eem(ex, em, x)) for name, ex, em, x in read_text_eem_batch(path)]
+    raise ValueError("支持的输入后缀为 .xlsx、.csv、.txt、.dat")
 
 
 def read_matrix(path: Path) -> list[list[float]]:
@@ -170,6 +190,74 @@ def estimate_first_width(x: list[list[float]], ex_axis: list[float], em_axis: li
     return min(max_width, math.ceil(detected_outer + 3.0))
 
 
+def estimate_second_window(x: list[list[float]], ex_axis: list[float], em_axis: list[float],
+                           base_offset: float = DEFAULT_SECOND_OFFSET,
+                           base_width: float = DEFAULT_SECOND_WIDTH,
+                           max_width: float = MAX_AUTO_SECOND_WIDTH,
+                           fixed_offset: float | None = None) -> tuple[float, float]:
+    """Estimate second-order Rayleigh center offset and broadened shoulder half-width."""
+    finite_vals = [v for row in x for v in row if math.isfinite(v)]
+    if not finite_vals:
+        return (base_offset if fixed_offset is None else fixed_offset), base_width
+    global_max = max(finite_vals)
+    if global_max <= 0:
+        return (base_offset if fixed_offset is None else fixed_offset), base_width
+
+    if fixed_offset is None:
+        offsets = []
+        for j, ex in enumerate(ex_axis):
+            band = [(em - 2 * ex, x[i][j]) for i, em in enumerate(em_axis)
+                    if -10.0 <= em - 2 * ex <= 15.0 and math.isfinite(x[i][j])]
+            bg = [x[i][j] for i, em in enumerate(em_axis)
+                  if 25.0 < abs(em - (2 * ex + base_offset)) <= 40.0 and math.isfinite(x[i][j])]
+            if not band or not bg:
+                continue
+            peak_val = max(val for _, val in band)
+            peak_offs = [off for off, val in band if val >= 0.98 * peak_val]
+            peak_off = statistics.mean(peak_offs)
+            bg_med = statistics.median(bg)
+            if peak_val >= 0.05 * global_max and peak_val > 2.5 * max(bg_med, 1.0):
+                offsets.append(peak_off)
+        if len(offsets) >= 3:
+            est_offset = statistics.median(offsets)
+            used_offset = base_offset if abs(est_offset - base_offset) <= 2.5 else round(est_offset, 2)
+        else:
+            used_offset = base_offset
+    else:
+        used_offset = float(fixed_offset)
+
+    detected_outer = base_width
+    for j, ex in enumerate(ex_axis):
+        center = 2 * ex + used_offset
+        ridge = [x[i][j] for i, em in enumerate(em_axis)
+                 if abs(em - center) <= base_width and math.isfinite(x[i][j])]
+        if not ridge:
+            continue
+        ridge_max = max(ridge)
+        if ridge_max < 0.10 * global_max:
+            continue
+        beyond = [x[i][j] for i, em in enumerate(em_axis)
+                  if max_width < abs(em - center) <= max_width + 12.0 and math.isfinite(x[i][j])]
+        if not beyond:
+            continue
+        valley = min(beyond)
+        for i, em in enumerate(em_axis):
+            delta = abs(em - center)
+            if base_width < delta <= max_width:
+                val = x[i][j]
+                if not math.isfinite(val):
+                    continue
+                if val >= 0.25 * ridge_max and val > 2.0 * max(valley, 0.0):
+                    outer = [x[k][j] for k, em_k in enumerate(em_axis)
+                             if delta < abs(em_k - center) <= max_width + 8.0
+                             and (em_k - center) * (em - center) > 0 and math.isfinite(x[k][j])]
+                    if outer and val > 1.35 * min(outer):
+                        detected_outer = max(detected_outer, delta)
+    if detected_outer <= base_width:
+        return used_offset, base_width
+    return used_offset, min(max_width, math.ceil(detected_outer + 3.0))
+
+
 def detect_flat_top_saturation(x: list[list[float]]) -> tuple[set[tuple[int, int]], float]:
     """Detect detector ceiling flat-top saturation (e.g. ~2.62e6) beyond exact 9999.9."""
     finite_vals = [v for row in x for v in row if math.isfinite(v)]
@@ -200,8 +288,10 @@ def _safe_line_fill(axis: list[float], values: list[float], keep: list[bool]) ->
 
 def interpolate(x: list[list[float]], ex_axis=EX, em_axis=EM,
                 first_width: float | None = None,
-                second_width: float = DEFAULT_SECOND_WIDTH,
+                second_width: float | None = None,
+                second_offset: float | None = None,
                 auto_first_width: bool = True,
+                auto_second_width: bool = True,
                 diagnostics: dict | None = None):
     if len(x) != len(em_axis) or any(len(row) != len(ex_axis) for row in x):
         raise ValueError("强度矩阵与 Ex、Em 波长轴的长度不一致")
@@ -210,8 +300,23 @@ def interpolate(x: list[list[float]], ex_axis=EX, em_axis=EM,
                             if auto_first_width else DEFAULT_FIRST_WIDTH)
     else:
         used_first_width = float(first_width)
+
+    if second_width is None or second_offset is None:
+        est_offset, est_width = estimate_second_window(
+            x, ex_axis, em_axis, fixed_offset=second_offset
+        )
+        used_second_offset = est_offset if second_offset is None else float(second_offset)
+        used_second_width = (
+            (est_width if auto_second_width else DEFAULT_SECOND_WIDTH)
+            if second_width is None else float(second_width)
+        )
+    else:
+        used_second_offset = float(second_offset)
+        used_second_width = float(second_width)
+
     first = [[abs(em - ex) <= used_first_width for ex in ex_axis] for em in em_axis]
-    second = [[abs(em - (2 * ex + 4)) <= second_width for ex in ex_axis] for em in em_axis]
+    second = [[abs(em - (2 * ex + used_second_offset)) <= used_second_width for ex in ex_axis]
+              for em in em_axis]
     missing = [[not math.isfinite(v) for v in row] for row in x]
     missing_count = sum(map(sum, missing))
     mask = [[first[i][j] or second[i][j] or missing[i][j]
@@ -225,7 +330,8 @@ def interpolate(x: list[list[float]], ex_axis=EX, em_axis=EM,
     saturated = max(exact_saturated, len(plateau_coords))
     if diagnostics is not None:
         diagnostics["first_width"] = used_first_width
-        diagnostics["second_width"] = second_width
+        diagnostics["second_width"] = used_second_width
+        diagnostics["second_offset"] = used_second_offset
         diagnostics["plateau_outside"] = plateau_outside
         diagnostics["global_max"] = global_max
         diagnostics["missing_count"] = missing_count
@@ -363,6 +469,23 @@ def has_full_fri_range(ex_axis: list[float], em_axis: list[float]) -> bool:
     return ex_axis[0] < 250 < ex_axis[-1] and em_axis[0] < 330 < 380 < em_axis[-1]
 
 
+def _save_workbook_safe(book: Workbook, path: Path) -> None:
+    tmp = path.with_name(f".~tmp_{path.name}")
+    try:
+        book.save(tmp)
+        os.replace(tmp, path)
+    except PermissionError as exc:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+        raise PermissionError(
+            f'无法写入 "{path.name}"，文件可能正在 Excel 中打开。请关闭 Excel 后重新运行。'
+        ) from exc
+    except Exception:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+        raise
+
+
 def save_matrix(path: Path, x: list[list[float]], ex_axis=EX, em_axis=EM):
     book = Workbook()
     sheet = book.active
@@ -370,7 +493,7 @@ def save_matrix(path: Path, x: list[list[float]], ex_axis=EX, em_axis=EM):
     sheet.append([None] + list(ex_axis))
     for em, row in zip(em_axis, x):
         sheet.append([em] + row)
-    book.save(path)
+    _save_workbook_safe(book, path)
 
 
 def save_summary(path: Path, results, log, area_rows=None, metric_rows=None):
@@ -393,8 +516,8 @@ def save_summary(path: Path, results, log, area_rows=None, metric_rows=None):
     sheet = book.create_sheet("方法")
     sheet.append(["项目", "规则"])
     for row in [
-        ("输入", "标准 XLSX/CSV：首行 Ex、首列 Em；岛津 CSV；PicoQuant CSV/TXT/DAT；日立 F-4600 Data Points TXT；按文件内容识别文本格式"),
-        ("插值", "一阶默认 |Em−Ex|≤12 nm（检测到展宽肩峰时自动放宽至 ≤25 nm，或由参数指定）；二阶 |Em−(2Ex+4)|≤20 nm；沿 Ex 与 Em 双向线性插值取平均，插值负数截 0"),
+        ("输入", "标准 XLSX/CSV、三列长表、岛津 CSV、日立 F-4600/F-7000 TXT（含多样本合并）、HORIBA Aqualog/FluoroMax-4、Cary Eclipse、PicoQuant；支持缺失值插值"),
+        ("插值", "一阶默认 |Em−Ex|≤12 nm（自动展宽至 ≤25 nm）；二阶自动校准中心并默认 ±20 nm（自动展宽至 ≤35 nm）；同批次默认统一散射半宽"),
         ("积分", "负数及 Em≤Ex 记 0；原仪器网格沿用二维梯形法，其他网格以三角网格线性插值并按边界裁剪积分"),
         ("面积归一化", "PhiN_i=Phi_i×(本文件各区域总面积/本文件区域面积_i)；P_i=PhiN_i/sum(PhiN_i)"),
         ("分区边界", "I: Ex≤250/Em≤330；II: Ex≤250/330–380；III: Ex≤250/Em≥380；IV: Ex≥250/Em≤380；V: Ex≥250/Em≥380"),
@@ -415,12 +538,15 @@ def save_summary(path: Path, results, log, area_rows=None, metric_rows=None):
     for filename, areas in area_rows:
         for name, area in zip("I II III IV V".split(), areas):
             sheet.append([filename, name, area, sum(areas) / area])
-    book.save(path)
+    _save_workbook_safe(book, path)
 
 
 def main(input_dir: Path, first_width: float | None = None,
-         second_width: float = DEFAULT_SECOND_WIDTH,
-         auto_first_width: bool = True) -> int:
+         second_width: float | None = None,
+         second_offset: float | None = None,
+         auto_first_width: bool = True,
+         auto_second_width: bool = True,
+         per_file_width: bool = False) -> int:
     if not input_dir.is_dir():
         print(f"输入文件夹不存在：{input_dir}")
         return 2
@@ -435,22 +561,58 @@ def main(input_dir: Path, first_width: float | None = None,
     matrix_dir = output / "01_插值矩阵"
     matrix_dir.mkdir(parents=True, exist_ok=True)
     results, log, area_rows, metric_rows = [], [], [], []
+    loaded_samples = []
+
     for path in files:
-        print(f"处理：{path.name}", flush=True)
+        print(f"读取：{path.name}", flush=True)
         try:
-            ex_axis, em_axis, x = read_eem(path)
+            batch = read_eem_batch(path)
+            for sample_name, ex_axis, em_axis, x in batch:
+                if sample_name is None:
+                    display_name = path.name
+                    out_name = path.name if path.suffix.lower() == ".xlsx" else path.name + ".xlsx"
+                else:
+                    display_name = f"{path.name}::{sample_name}"
+                    out_name = f"{path.stem}_{sample_name}.xlsx"
+                loaded_samples.append((display_name, out_name, ex_axis, em_axis, x))
+        except Exception as exc:
+            print(f"  失败：{exc}", flush=True)
+            log.append([path.name, "失败", str(exc), None, None, None, None])
+
+    batch_first = first_width
+    batch_second = second_width
+    if not per_file_width and loaded_samples:
+        if batch_first is None:
+            batch_first = (max(estimate_first_width(x, ex_a, em_a) for _, _, ex_a, em_a, x in loaded_samples)
+                           if auto_first_width else DEFAULT_FIRST_WIDTH)
+        if batch_second is None:
+            batch_second = (max(estimate_second_window(x, ex_a, em_a, fixed_offset=second_offset)[1]
+                                for _, _, ex_a, em_a, x in loaded_samples)
+                            if auto_second_width else DEFAULT_SECOND_WIDTH)
+
+    for display_name, out_name, ex_axis, em_axis, x in loaded_samples:
+        print(f"处理：{display_name}", flush=True)
+        try:
             diag: dict = {}
             corrected, counts = interpolate(
                 x, ex_axis, em_axis,
-                first_width=first_width,
-                second_width=second_width,
+                first_width=batch_first,
+                second_width=batch_second,
+                second_offset=second_offset,
                 auto_first_width=auto_first_width,
+                auto_second_width=auto_second_width,
                 diagnostics=diag,
             )
             metrics = calculate_metrics(corrected, ex_axis, em_axis)
             notes = []
-            if first_width is None and diag.get("first_width", DEFAULT_FIRST_WIDTH) > DEFAULT_FIRST_WIDTH:
-                notes.append(f"一阶散射窗口自动展宽至 ±{diag['first_width']:g} nm")
+            used_f = diag.get("first_width", DEFAULT_FIRST_WIDTH)
+            used_s = diag.get("second_width", DEFAULT_SECOND_WIDTH)
+            used_off = diag.get("second_offset", DEFAULT_SECOND_OFFSET)
+            if used_f > DEFAULT_FIRST_WIDTH:
+                prefix = "批次统一" if (not per_file_width and first_width is None and len(loaded_samples) > 1) else "自动展宽"
+                notes.append(f"一阶散射窗口{prefix}至 ±{used_f:g} nm")
+            if used_s > DEFAULT_SECOND_WIDTH or not math.isclose(used_off, DEFAULT_SECOND_OFFSET, abs_tol=0.5):
+                notes.append(f"二阶散射窗口 Em−(2Ex{used_off:+g}) ±{used_s:g} nm")
             if diag.get("missing_count", 0) > 0:
                 notes.append(f"矩阵含 {diag['missing_count']} 个缺失值已插值填补")
             if diag.get("plateau_outside", 0) > 0:
@@ -467,16 +629,17 @@ def main(input_dir: Path, first_width: float | None = None,
                 status = "部分完成"
                 notes.append("扫描波长范围未覆盖全部五区；已输出矩阵和可计算的荧光指标，FRI 留空")
             note = "；".join(notes)
-            output_name = path.name if path.suffix.lower() == ".xlsx" else path.name + ".xlsx"
-            save_matrix(matrix_dir / output_name, corrected, ex_axis, em_axis)
-            results.append([path.name] + values)
+            save_matrix(matrix_dir / out_name, corrected, ex_axis, em_axis)
+            results.append([display_name] + values)
             if areas is not None:
-                area_rows.append((path.name, areas))
-            metric_rows.append((path.name, metrics))
-            log.append([path.name, status, note] + counts)
+                area_rows.append((display_name, areas))
+            metric_rows.append((display_name, metrics))
+            log.append([display_name, status, note] + counts)
+        except PermissionError:
+            raise
         except Exception as exc:
             print(f"  失败：{exc}", flush=True)
-            log.append([path.name, "失败", str(exc), None, None, None, None])
+            log.append([display_name, "失败", str(exc), None, None, None, None])
     save_summary(output / "02_五区积分汇总.xlsx", results, log, area_rows, metric_rows)
     failures = sum(row[1] == "失败" for row in log)
     partial = sum(row[1] == "部分完成" for row in log)
@@ -489,10 +652,16 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("folder", nargs="?", default=None, help="输入数据文件夹路径（默认当前目录）")
     parser.add_argument("--first-width", type=float, default=None,
                         help="手动指定一阶瑞利散射半宽 (nm)；不指定时默认 12 nm 并支持自动展宽")
-    parser.add_argument("--second-width", type=float, default=DEFAULT_SECOND_WIDTH,
-                        help=f"二阶瑞利散射半宽 (nm)，默认 {DEFAULT_SECOND_WIDTH:g}")
+    parser.add_argument("--second-width", type=float, default=None,
+                        help="手动指定二阶瑞利散射半宽 (nm)；不指定时默认 20 nm 并支持自动展宽")
+    parser.add_argument("--second-offset", type=float, default=None,
+                        help="手动指定二阶瑞利散射中心偏移 (nm)，即 Em-(2Ex+offset)；默认自动校准")
     parser.add_argument("--no-auto-first-width", action="store_true",
                         help="关闭一阶瑞利散射窗口自动展宽")
+    parser.add_argument("--no-auto-second-width", action="store_true",
+                        help="关闭二阶瑞利散射窗口自动展宽")
+    parser.add_argument("--per-file-width", action="store_true",
+                        help="按单个文件独立计算散射窗口（默认同批次统一最大窗口）")
     return parser.parse_args(argv)
 
 
@@ -504,7 +673,10 @@ if __name__ == "__main__":
             folder,
             first_width=args.first_width,
             second_width=args.second_width,
+            second_offset=args.second_offset,
             auto_first_width=not args.no_auto_first_width,
+            auto_second_width=not args.no_auto_second_width,
+            per_file_width=args.per_file_width,
         ))
     except Exception as exc:
         print(f"程序错误：{exc}")

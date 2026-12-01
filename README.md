@@ -1,13 +1,13 @@
 # 三维荧光 EEM：瑞利散射插值与五区积分
 
-把一个文件夹中的三维荧光数据批量处理成可绘图的矩阵，并生成五区荧光区域积分（FRI）、BIX、FI、HIX 和特征峰结果。Windows 用户下载工具包、复制到数据文件夹、双击运行即可；支持 XLSX、CSV、TXT、DAT，无需编写代码。
+面向水质/溶解性有机质（DOM）分析的**免代码三维荧光（EEM）批处理工具**。将文件夹中的多型号仪器原始导出数据一键处理为去散射的可绘图矩阵，并自动计算**五区荧光区域积分（FRI）**、**BIX / FI / HIX 荧光指数**和 **Coble A/B/C/M/T 特征峰**。Windows 用户下载工具包、复制到数据文件夹、双击 `启动处理.bat` 即可运行。
 
 ## 工具能做什么
 
-1. **读取 EEM**：识别标准行列式 XLSX/CSV、岛津 RF 系列 CSV、日立 F-4600/F-7000 TXT、HORIBA Aqualog/FluoroMax-4 DAT、Agilent Cary Eclipse CSV 和 PicoQuant F300 CSV/TXT/DAT；支持矩阵空白/`NaN` 缺失值自动插值，并按实际波长读取不同点数和不等间隔的 Em、Ex 轴。
-2. **处理瑞利散射**：定位一阶和二阶瑞利散射窗口，用窗口外的数据沿 Em、Ex 两个方向线性插值，生成新的 EEM 矩阵。
-3. **计算五区积分**：在插值后的矩阵上计算各区原始积分 `Phi`、面积归一化积分 `PhiN` 和占比 `P`，集中写入一个 XLSX。
-4. **提取常用荧光指标**：计算 BIX、FI、HIX，以及 A、B、C、M、T 特征峰强度；A、C、M 峰同时记录峰值所在 Em。
+1. **多仪器格式与缺失值读取**：自动识别标准行列式 XLSX/CSV、三列长表 `(Ex, Em, Intensity)`、**HORIBA Aqualog / FluoroMax-4**、**Agilent Cary Eclipse**、**日立 F-4600 / F-7000**（含多样本合并导出 TXT）、**岛津 RF 系列**及 **PicoQuant F300**；支持非均匀/倒序波长轴与矩阵空白/`NaN` 缺失值自动插值填补。
+2. **自适应瑞利散射插值与批次一致性**：一阶散射默认 `±12 nm`（检测到展宽肩峰时自动放宽至最多 `±25 nm`），二阶散射自动校准中心偏移（默认 `+4 nm`）并支持 `±20–35 nm` 自适应展宽；**同批次默认统一采用全批最大散射窗口**以保证样本间 FRI 可比，也可通过命令行参数手动指定或按单文件独立处理。
+3. **过曝/饱和安全检查**：拦截散射带外 `9999.9` 饱和点，并自动识别高量程检测器的**连续平顶过曝**（如 `~2.62×10⁶` 满量程），在运行记录中给出告警与稀释重测提示。
+4. **五区积分与荧光指标提取**：针对标准/非标准网格自动切换二维梯形法与三角网格半平面精确裁剪积分，输出各区 `Phi`、`PhiN`、`P`；提取 `BIX`、`FI_470_520`、`HIX_Ohno` 及 `A/B/C/M/T` 特征峰。
 
 ![示例 EEM 处理前后及五区占比](examples/example_before_after.png)
 
@@ -15,23 +15,26 @@
 
 ## 三步运行（Windows 64 位）
 
-1. 打开 [Windows 工具包 v1.7.0](dist/eem-rayleigh-fri-win64-v1.7.0.zip)，在文件页面点击 **Download raw file**，下载并解压。
+1. 前往 [GitHub Releases](https://github.com/LLLL010/eem-rayleigh-fri/releases) 下载最新 `eem-rayleigh-fri-win64-v1.8.0.zip`（或打开 [Windows 工具包 v1.8.0](dist/eem-rayleigh-fri-win64-v1.8.0.zip) 点击 **Download raw file**），解压。
 2. 将 `eem_tool.exe` 和 `启动处理.bat` 一起复制到存放 EEM 数据的文件夹。该文件夹可同时放多个 `.xlsx`、`.csv`、`.txt` 和 `.dat`。
-3. 双击 `启动处理.bat`。处理完毕后打开自动生成的 `EEM_处理结果` 文件夹。
+3. 双击 `启动处理.bat`。处理完毕后打开自动生成的 `EEM_处理结果` 文件夹。（请确保上一次生成的 `02_五区积分汇总.xlsx` 未在 Excel 中打开）。
 
 程序读取所在文件夹顶层的所有 XLSX/CSV/TXT/DAT；输入文件保持原样。程序运行无需安装 Python、R 或 Excel；打开结果 XLSX 需要 Excel 或兼容软件。
 
-> **Git LFS 下载提示**：工具包以 Git LFS 存储。请在上面的工具包文件页面单独下载；GitHub 首页的 **Code → Download ZIP** 可能只包含工具包的 LFS 指针。
+> **Git LFS 下载提示**：`dist/*.zip` 以 Git LFS 存储，GitHub 首页的 **Code → Download ZIP** 只包含 LFS 指针。请优先从 [Releases](https://github.com/LLLL010/eem-rayleigh-fri/releases) 或单独的文件页面点击 **Download raw file** 下载。
 
 ## 输入格式
 
 | 类型 | 表格排列 | 备注 |
 |---|---|---|
-| 标准 XLSX | A1 空白；第一行 Ex；第一列 Em；内部为荧光强度 | 优先读取 `Sheet1`，否则读取首个工作表；[下载示例](examples/input/示例数据.xlsx) |
-| 标准 CSV | 第一行 Ex；第一列 Em；内部为荧光强度 | 与示例 XLSX 相同的行列方向 |
-| 岛津 RF 系列直接导出 CSV | 第一行 Em；第一列 Ex；内部为荧光强度 | 自动识别并转为标准方向；已用真实岛津 CSV 验证 |
-| 日立 F-4600 直接导出 TXT | 前面是仪器参数与峰列表；`Data Points` 后第一行 Ex、第一列 Em | 按数据区波长表头读取；已用真实日立 TXT 验证 |
-| PicoQuant F300 CSV/TXT/DAT | 第一行 Em；第一列 Ex；波长以米记录；首行可直接从首个 Em 数值开始 | 自动换算为 nm 并转为标准方向；依据提供的格式脚本实现，已通过模拟文件测试 |
+| 标准 XLSX / CSV | 首行 Ex；首列 Em；内部为荧光强度 | XLSX 优先读 `Sheet1`；支持空白/`NaN` 缺失值；[下载示例](examples/input/示例数据.xlsx) |
+| 三列长表 CSV / TXT | `(Ex, Em, Intensity)` 或 `(Em, Ex, Intensity)` | 自动透视为标准二维矩阵，缺失交叉点自动插值 |
+| HORIBA Aqualog (`.dat`) | 首行 Ex（常含 `nm`、`Normalized by` 元数据行）；首列 Em | 自动跳过单位/归一化行并归整倒序与非均匀 CCD 轴；已用真实 `eemR` 样本验证 |
+| HORIBA FluoroMax-4 (`.dat`) | 首格为样品名，Tab 分隔；首行 Ex、首列 Em | 已用真实 `eemR` 样本验证 |
+| Agilent Cary Eclipse (`.csv`) | 成对列横向拼接（`EX_220.00,,...`）或 Z 轴表格式 | 自动识别两种导出结构并跳过尾部参数块；已用真实 `eemR` 样本验证 |
+| 岛津 RF 系列 CSV | 第一行 Em；第一列 Ex；内部为荧光强度 | 自动识别并转为标准方向；已用真实岛津 CSV 验证 |
+| 日立 F-4600 / F-7000 TXT | `Data Points` 后第一行 Ex、第一列 Em | 支持单样本及多 `Data Points` 合并导出 TXT；已用真实日立 TXT 验证 |
+| PicoQuant F300 CSV/TXT/DAT | 第一行 Em；第一列 Ex；波长以米记录 | 自动换算为 nm 并转为标准方向 |
 
 程序依据文件内容识别 CSV/TXT/DAT 的数据结构。输入波长轴可以有不同点数、不等间隔，或整体倒序。五区积分需要 Ex 范围跨过 **250 nm**，Em 范围跨过 **330 nm 和 380 nm**。扫描范围不足时，仍输出插值矩阵及能计算的荧光指标；五区积分留空，运行记录标记为“部分完成”。每条轴须按波长单调排列，且每个位置都有数值。日立须使用仪器导出的文本 `.TXT`，不是二进制 `.FD3`。
 

@@ -227,6 +227,42 @@ def _try_cary_eclipse(rows: list[list[str]]) -> tuple[list[float], list[float], 
     return None
 
 
+def _try_long_table(rows: list[list[str]]) -> tuple[list[float], list[float], list[list[float]]] | None:
+    """Parse 3-column (Ex, Em, Intensity) long-format EEM tables."""
+    if len(rows) < 4:
+        return None
+    trimmed = [row[:-1] if len(row) > 3 and all(c == "" for c in row[3:]) else row for row in rows]
+    if any(len(row) != 3 for row in trimmed):
+        return None
+    start = 0
+    swap_axes = False
+    if _number(trimmed[0][0]) is None or _number(trimmed[0][1]) is None:
+        h0, h1 = trimmed[0][0].casefold(), trimmed[0][1].casefold()
+        if "em" in h0 and "ex" in h1:
+            swap_axes = True
+        start = 1
+    data_rows = trimmed[start:]
+    if len(data_rows) < 4:
+        return None
+    triples = []
+    for row in data_rows:
+        a, b, val = _number(row[0]), _number(row[1]), _intensity(row[2])
+        if a is None or b is None or val is None:
+            return None
+        ex_v, em_v = (b, a) if swap_axes else (a, b)
+        triples.append((ex_v, em_v, float(val)))
+    ex_axis = sorted({t[0] for t in triples})
+    em_axis = sorted({t[1] for t in triples})
+    if len(ex_axis) < 2 or len(em_axis) < 2:
+        return None
+    ex_idx = {v: j for j, v in enumerate(ex_axis)}
+    em_idx = {v: i for i, v in enumerate(em_axis)}
+    matrix = [[math.nan for _ in ex_axis] for _ in em_axis]
+    for ex_v, em_v, val in triples:
+        matrix[em_idx[em_v]][ex_idx[ex_v]] = val
+    return ex_axis, em_axis, matrix
+
+
 def _read_delimited(lines: list[str]) -> tuple[list[float], list[float], list[list[float]]]:
     errors = []
     for delimiter in (",", "\t", ";"):
@@ -244,6 +280,9 @@ def _read_delimited(lines: list[str]) -> tuple[list[float], list[float], list[li
             return _orient(*_meter_matrix(rows, header))
         except ValueError as exc:
             errors.append(str(exc))
+        long_table = _try_long_table(rows)
+        if long_table is not None:
+            return long_table
     raise ValueError("找不到可识别的 EEM 波长表头，或数据矩阵不完整：" + "；".join(dict.fromkeys(errors)))
 
 
@@ -253,6 +292,40 @@ def read_text_eem(path: Path) -> tuple[list[float], list[float], list[list[float
     if any(line.strip().casefold() == "data points" for line in lines):
         return read_hitachi_txt(path, lines)
     return _read_delimited(lines)
+
+
+def read_text_eem_batch(path: Path) -> list[tuple[str | None, list[float], list[float], list[list[float]]]]:
+    """Read one or more EEM blocks from a text file (supports multi-sample Hitachi TXT)."""
+    lines = _decode(path).splitlines()
+    markers = [i for i, line in enumerate(lines) if line.strip().casefold() == "data points"]
+    if len(markers) <= 1:
+        return [(None, *read_text_eem(path))]
+    samples = []
+    seen_names: dict[str, int] = {}
+    prev_end = 0
+    for idx, marker in enumerate(markers):
+        next_marker = markers[idx + 1] if idx + 1 < len(markers) else len(lines)
+        meta_lines = lines[prev_end:marker]
+        rows = _rows(lines[marker + 1:next_marker], "\t")
+        header, data_start = _header_at(rows)
+        ex, em, x = _matrix(rows, header, data_start)
+        _check_hitachi_metadata(meta_lines, ex, em)
+        sample_name = None
+        for line in meta_lines:
+            m = re.match(r"^\s*Sample:\s*(.+)$", line, re.IGNORECASE)
+            if m:
+                raw_name = m.group(1).strip().strip("'\"")
+                if raw_name:
+                    sample_name = re.sub(r'[\\/:*?"<>|]+', "_", raw_name)
+                break
+        if not sample_name:
+            sample_name = f"sample{idx + 1}"
+        count = seen_names.get(sample_name, 0) + 1
+        seen_names[sample_name] = count
+        unique_name = sample_name if count == 1 else f"{sample_name}_{count}"
+        samples.append((unique_name, ex, em, x))
+        prev_end = marker + 1 + len(x)
+    return samples
 
 
 def read_csv_eem(path: Path) -> tuple[list[float], list[float], list[list[float]]]:
