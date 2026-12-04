@@ -280,10 +280,30 @@ def detect_flat_top_saturation(x: list[list[float]]) -> tuple[set[tuple[int, int
     return candidates, global_max
 
 
-def _safe_line_fill(axis: list[float], values: list[float], keep: list[bool]) -> list[float] | None:
-    if sum(1 for ok in keep if ok) < 2:
+def _safe_line_fill(axis: list[float], values: list[float], keep: list[bool]
+                    ) -> tuple[list[float], list[bool]] | None:
+    known_axis = [a for a, ok in zip(axis, keep) if ok]
+    known_values = [v for v, ok in zip(values, keep) if ok]
+    if len(known_axis) < 2:
         return None
-    return line_fill(axis, values, keep)
+    result, inside = [], []
+    for a in axis:
+        right = bisect.bisect_left(known_axis, a)
+        if right == 0:
+            result.append(known_values[0])
+            inside.append(False)
+        elif right == len(known_axis):
+            result.append(known_values[-1])
+            inside.append(False)
+        elif known_axis[right] == a:
+            result.append(known_values[right])
+            inside.append(True)
+        else:
+            left = right - 1
+            fraction = (a - known_axis[left]) / (known_axis[right] - known_axis[left])
+            result.append(known_values[left] + fraction * (known_values[right] - known_values[left]))
+            inside.append(True)
+    return result, inside
 
 
 def interpolate(x: list[list[float]], ex_axis=EX, em_axis=EM,
@@ -349,11 +369,16 @@ def interpolate(x: list[list[float]], ex_axis=EX, em_axis=EM,
             else:
                 v_col, h_row = vertical[j], horizontal[i]
                 if v_col is not None and h_row is not None:
-                    val = (v_col[i] + h_row[j]) / 2
+                    v_val, v_in = v_col[0][i], v_col[1][i]
+                    h_val, h_in = h_row[0][j], h_row[1][j]
+                    if not v_in and not h_in:
+                        val = min(v_val, h_val)
+                    else:
+                        val = (v_val + h_val) / 2
                 elif v_col is not None:
-                    val = v_col[i]
+                    val = v_col[0][i]
                 elif h_row is not None:
-                    val = h_row[j]
+                    val = h_row[0][j]
                 else:
                     val = 0.0
                 row.append(max(0.0, val))
