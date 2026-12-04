@@ -21,7 +21,7 @@ MF = [sum(AREAS) / area for area in AREAS]
 DEFAULT_FIRST_WIDTH = 12.0
 DEFAULT_SECOND_WIDTH = 20.0
 DEFAULT_SECOND_OFFSET = 4.0
-MAX_AUTO_FIRST_WIDTH = 25.0
+MAX_AUTO_FIRST_WIDTH = 35.0
 MAX_AUTO_SECOND_WIDTH = 35.0
 SATURATION_PLATEAU_RATIO = 0.985
 REGIONS = [
@@ -177,7 +177,7 @@ def estimate_first_width(x: list[list[float]], ex_axis: list[float], em_axis: li
                 val = x[i][j]
                 if not math.isfinite(val):
                     continue
-                if val >= 0.25 * ridge_max and val > 1.5 * max(valley, 0.0):
+                if val >= 0.06 * ridge_max and val > 1.5 * max(valley, 0.0):
                     # Ensure the shoulder point is part of a decaying ridge rather than a rising peak.
                     outer = [x[k][j] for k, em_k in enumerate(em_axis)
                              if delta < abs(em_k - ex) <= max_width + 6.0

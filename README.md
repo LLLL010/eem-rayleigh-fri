@@ -5,7 +5,7 @@
 ## 工具能做什么
 
 1. **多仪器格式与缺失值读取**：自动识别标准行列式 XLSX/CSV、三列长表 `(Ex, Em, Intensity)`、**HORIBA Aqualog / FluoroMax-4**、**Agilent Cary Eclipse**、**日立 F-4600 / F-7000**（含多样本合并导出 TXT）、**岛津 RF 系列**及 **PicoQuant F300**；支持非均匀/倒序波长轴与矩阵空白/`NaN` 缺失值自动插值填补。
-2. **自适应瑞利散射插值与批次一致性**：一阶散射默认 `±12 nm`（检测到展宽肩峰时自动放宽至最多 `±25 nm`），二阶散射自动校准中心偏移（默认 `+4 nm`）并支持 `±20–35 nm` 自适应展宽；**同批次默认统一采用全批最大散射窗口**以保证样本间 FRI 可比，也可通过命令行参数手动指定或按单文件独立处理。
+2. **自适应瑞利散射插值与批次一致性**：一阶散射默认 `±12 nm`（检测到展宽肩峰时自动放宽至最多 `±35 nm`），二阶散射自动校准中心偏移（默认 `+4 nm`）并支持 `±20–35 nm` 自适应展宽；**同批次默认统一采用全批最大散射窗口**以保证样本间 FRI 可比，也可通过命令行参数手动指定或按单文件独立处理。
 3. **过曝/饱和安全检查**：拦截散射带外 `9999.9` 饱和点，并自动识别高量程检测器的**连续平顶过曝**（如 `~2.62×10⁶` 满量程），在运行记录中给出告警与稀释重测提示。
 4. **五区积分与荧光指标提取**：针对标准/非标准网格自动切换二维梯形法与三角网格半平面精确裁剪积分，输出各区 `Phi`、`PhiN`、`P`；提取 `BIX`、`FI_470_520`、`HIX_Ohno` 及 `A/B/C/M/T` 特征峰。
 
@@ -15,7 +15,7 @@
 
 ## 三步运行（Windows 64 位）
 
-1. 前往 [GitHub Releases](https://github.com/LLLL010/eem-rayleigh-fri/releases) 下载最新 `eem-rayleigh-fri-win64-v1.8.0.zip`（或打开 [Windows 工具包 v1.8.0](dist/eem-rayleigh-fri-win64-v1.8.0.zip) 点击 **Download raw file**），解压。
+1. 前往 [GitHub Releases](https://github.com/LLLL010/eem-rayleigh-fri/releases) 下载最新 `eem-rayleigh-fri-win64-v1.8.1.zip`（或打开 [Windows 工具包 v1.8.1](dist/eem-rayleigh-fri-win64-v1.8.1.zip) 点击 **Download raw file**），解压。
 2. 将 `eem_tool.exe` 和 `启动处理.bat` 一起复制到存放 EEM 数据的文件夹。该文件夹可同时放多个 `.xlsx`、`.csv`、`.txt` 和 `.dat`。
 3. 双击 `启动处理.bat`。处理完毕后打开自动生成的 `EEM_处理结果` 文件夹。（请确保上一次生成的 `02_五区积分汇总.xlsx` 未在 Excel 中打开）。
 
