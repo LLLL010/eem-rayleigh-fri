@@ -182,7 +182,7 @@ def estimate_first_width(x: list[list[float]], ex_axis: list[float], em_axis: li
                     outer = [x[k][j] for k, em_k in enumerate(em_axis)
                              if delta < abs(em_k - ex) <= max_width + 6.0
                              and (em_k - ex) * (em - ex) > 0 and math.isfinite(x[k][j])]
-                    if outer and val > 1.35 * min(outer):
+                    if outer and val > 1.35 * max(min(outer), 0.0):
                         detected_outer = max(detected_outer, delta)
     if detected_outer <= base_width:
         return base_width
@@ -252,7 +252,7 @@ def estimate_second_window(x: list[list[float]], ex_axis: list[float], em_axis: 
                     outer = [x[k][j] for k, em_k in enumerate(em_axis)
                              if delta < abs(em_k - center) <= max_width + 8.0
                              and (em_k - center) * (em - center) > 0 and math.isfinite(x[k][j])]
-                    if outer and val > 1.35 * min(outer):
+                    if outer and val > 1.35 * max(min(outer), 0.0):
                         detected_outer = max(detected_outer, delta)
     if detected_outer <= base_width:
         return used_offset, base_width
@@ -608,13 +608,23 @@ def main(input_dir: Path, first_width: float | None = None,
     batch_first = first_width
     batch_second = second_width
     if not per_file_width and loaded_samples:
+        def _batch_max_width(estimator, default: float) -> float:
+            widths = []
+            for _, _, ex_a, em_a, x in loaded_samples:
+                try:
+                    widths.append(estimator(x, ex_a, em_a))
+                except Exception:
+                    pass
+            return max(widths, default=default)
+
         if batch_first is None:
-            batch_first = (max(estimate_first_width(x, ex_a, em_a) for _, _, ex_a, em_a, x in loaded_samples)
+            batch_first = (_batch_max_width(estimate_first_width, DEFAULT_FIRST_WIDTH)
                            if auto_first_width else DEFAULT_FIRST_WIDTH)
         if batch_second is None:
-            batch_second = (max(estimate_second_window(x, ex_a, em_a, fixed_offset=second_offset)[1]
-                                for _, _, ex_a, em_a, x in loaded_samples)
-                            if auto_second_width else DEFAULT_SECOND_WIDTH)
+            batch_second = (_batch_max_width(
+                lambda x, ex_a, em_a: estimate_second_window(x, ex_a, em_a, fixed_offset=second_offset)[1],
+                DEFAULT_SECOND_WIDTH,
+            ) if auto_second_width else DEFAULT_SECOND_WIDTH)
 
     for display_name, out_name, ex_axis, em_axis, x in loaded_samples:
         print(f"处理：{display_name}", flush=True)

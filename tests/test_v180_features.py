@@ -128,6 +128,24 @@ def test():
         finally:
             eem_tool.os.replace = orig_replace
 
+        # 6. Batch width estimation isolates per-sample errors instead of aborting the batch
+        batch_iso_dir = folder / "batch_iso"
+        batch_iso_dir.mkdir()
+        (batch_iso_dir / "normal.csv").write_text("\n".join(normal_lines), encoding="utf-8")
+        (batch_iso_dir / "broad.csv").write_text("\n".join(broad_lines), encoding="utf-8")
+        orig_est_first = eem_tool.estimate_first_width
+        calls = {"n": 0}
+        def flaky_est_first(mat, ex_a, em_a):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("simulated estimator error")
+            return orig_est_first(mat, ex_a, em_a)
+        eem_tool.estimate_first_width = flaky_est_first
+        try:
+            assert main(batch_iso_dir) == 0
+        finally:
+            eem_tool.estimate_first_width = orig_est_first
+
     print("v1.8.0 second-order, multi-sample, long-table, batch-sync and lock tests passed")
 
 
