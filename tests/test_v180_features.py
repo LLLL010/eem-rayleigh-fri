@@ -146,6 +146,22 @@ def test():
         finally:
             eem_tool.estimate_first_width = orig_est_first
 
+        # 7. Boundary one-sided extrapolation should not be averaged with two-sided interpolation
+        ex_edge = [200.0, 210.0, 220.0, 230.0, 240.0]
+        em_edge = [380.0, 390.0, 400.0, 410.0, 420.0]
+        mat_edge = [[50.0 for _ in ex_edge] for _ in em_edge]
+        # At Ex=210, Em=420 (2nd order: 2*210+0=420), top boundary has no Em > 420 (v_in=False).
+        # Set the vertical anchor below the 2nd-order mask (Ex=210, Em=390) to a high shoulder (500.0).
+        mat_edge[1][1] = 500.0
+        corr_edge, _ = interpolate(
+            mat_edge, ex_edge, em_edge,
+            first_width=10.0, second_width=20.0, second_offset=0.0,
+            auto_first_width=False, auto_second_width=False,
+        )
+        # Horizontal interpolation between Ex=200 (50.0) and Ex=230 (50.0) gives 50.0,
+        # without being pulled up to (500 + 50) / 2 = 275.0 by v_in=False extrapolation.
+        assert abs(corr_edge[4][1] - 50.0) < 1e-6
+
     print("v1.8.0 second-order, multi-sample, long-table, batch-sync and lock tests passed")
 
 

@@ -372,10 +372,14 @@ def interpolate(x: list[list[float]], ex_axis=EX, em_axis=EM,
                 if v_col is not None and h_row is not None:
                     v_val, v_in = v_col[0][i], v_col[1][i]
                     h_val, h_in = h_row[0][j], h_row[1][j]
-                    if not v_in and not h_in:
-                        val = min(v_val, h_val)
-                    else:
+                    if v_in and h_in:
                         val = (v_val + h_val) / 2
+                    elif v_in:
+                        val = v_val
+                    elif h_in:
+                        val = h_val
+                    else:
+                        val = min(v_val, h_val)
                 elif v_col is not None:
                     val = v_col[0][i]
                 elif h_row is not None:

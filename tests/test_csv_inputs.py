@@ -78,9 +78,9 @@ def test():
                     continue
                 assert all(math.isclose(a, b, rel_tol=0, abs_tol=1e-9)
                            for a, b in zip(row[11:16],
-                                           [0.18153525188254935, 0.3286844561702139,
-                                            0.13662650346003324, 0.2872406087016183,
-                                            0.06591317978558511]))
+                                           [0.18186910363642111, 0.3290734427410845,
+                                            0.13536373479900957, 0.2876441975519492,
+                                            0.06604952127153564]))
             metric_rows = list(book["荧光指标"].values)
             assert metric_rows[0] == tuple(METRIC_HEADERS)
             assert len(metric_rows) == 5
