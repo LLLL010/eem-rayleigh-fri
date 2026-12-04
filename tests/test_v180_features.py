@@ -43,6 +43,10 @@ def test():
     # Ensure second-order peak at (Ex=250, Em=508) is smoothly suppressed
     assert corrected[em.index(510)][ex.index(250)] < 1000.0
 
+    # Ensure negative values in the 2*Ex band (blank-subtracted noise) do not crash.
+    neg_second = [[-5.0 if abs(m - 2 * e) <= 20 else 50.0 for e in ex] for m in em]
+    assert estimate_second_window(neg_second, ex, em) == (4.0, DEFAULT_SECOND_WIDTH)
+
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
 

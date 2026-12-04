@@ -213,11 +213,12 @@ def estimate_second_window(x: list[list[float]], ex_axis: list[float], em_axis: 
             if not band or not bg:
                 continue
             peak_val = max(val for _, val in band)
-            peak_offs = [off for off, val in band if val >= 0.98 * peak_val]
-            peak_off = statistics.mean(peak_offs)
+            if peak_val <= 0 or peak_val < 0.05 * global_max:
+                continue
             bg_med = statistics.median(bg)
-            if peak_val >= 0.05 * global_max and peak_val > 2.5 * max(bg_med, 1.0):
-                offsets.append(peak_off)
+            if peak_val > 2.5 * max(bg_med, 1.0):
+                peak_offs = [off for off, val in band if val >= 0.98 * peak_val]
+                offsets.append(statistics.mean(peak_offs))
         if len(offsets) >= 3:
             est_offset = statistics.median(offsets)
             used_offset = base_offset if abs(est_offset - base_offset) <= 2.5 else round(est_offset, 2)
